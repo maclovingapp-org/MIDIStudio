@@ -1,0 +1,17 @@
+#include "Version.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = com.macloving.midistudio
+MACOSX_DEPLOYMENT_TARGET = 26.0
+ARCHS = arm64
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+
+// Software updates come from macloving.app through MaclovingKit, which sets the Sparkle feed itself.
+// The Sparkle public key (SUPublicEDKey) is in Info.plist; the private key stays in this Mac's keychain
+// under the account "midistudio", where the Macloving release script signs with it.
+
+// Code signing: your team, automatic signing. Local builds sign with Apple Development; releases are
+// signed with Developer ID and notarized by the shared Macloving release script.
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = Apple Development
+DEVELOPMENT_TEAM =

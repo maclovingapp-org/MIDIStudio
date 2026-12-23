@@ -1,0 +1,83 @@
+name: MIDIStudio
+options:
+  bundleIdPrefix: com.macloving
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+configFiles:
+  Debug: Config/Shared.xcconfig
+  Release: Config/Shared.xcconfig
+packages:
+  MIDIStudioCore:
+    path: Packages/MIDIStudioCore
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.0
+  # Macloving updates (Sparkle feed from macloving.app), Report a Problem, the About window and onboarding.
+  MaclovingKit:
+    url: https://github.com/maclovingapp-org/macloving-kit
+    from: 1.0.0
+settings:
+  configs:
+    # Hardened Runtime is required for notarization (Release). Debug keeps it off so the XCTest bundle can
+    # load into the test host.
+    Release:
+      ENABLE_HARDENED_RUNTIME: YES
+    Debug:
+      ENABLE_HARDENED_RUNTIME: NO
+  base:
+    # Apple silicon only (every Macloving app; the release script checks it).
+    ARCHS: arm64
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  MIDIStudio:
+    type: application
+    platform: macOS
+    sources:
+      - path: MIDIStudio
+    dependencies:
+      - package: MIDIStudioCore
+      - package: Sparkle
+      - package: MaclovingKit
+      - package: MaclovingKit
+        product: MaclovingOnboarding
+    settings:
+      base:
+        PRODUCT_NAME: MIDI Studio
+        INFOPLIST_FILE: MIDIStudio/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MIDIStudio/Resources/MIDIStudio.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+        COMBINE_HIDPI_IMAGES: YES
+        ENABLE_PREVIEWS: YES
+  MIDIStudioTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: MIDIStudioTests
+    dependencies:
+      - target: MIDIStudio
+      - package: MIDIStudioCore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MIDI Studio.app/Contents/MacOS/MIDI Studio"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  MIDIStudio:
+    build:
+      targets:
+        MIDIStudio: all
+        MIDIStudioTests: [test]
+      # Sparkle and the Swift back-deployment libraries ship Universal. Runs after Xcode has copied the
+      # Swift libraries and signed the app (also for archives), so the app is arm64 only.
+      postActions:
+        - name: Thin embedded frameworks to arm64
+          script: '"$SRCROOT/scripts/thin-frameworks.sh"'
+          settingsTarget: MIDIStudio
+    test:
+      targets: [MIDIStudioTests]
+      gatherCoverageData: true

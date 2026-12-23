@@ -1,0 +1,11 @@
+.DS_Store
+build/
+dist/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+graphify-out/
+.serena/
+Packages/MIDIStudioCore/.build*/
+Packages/MIDIStudioCore/.swiftpm/
+Packages/MIDIStudioLAME/.build*/

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- App Sandbox: the app can only touch files and folders the user explicitly chooses. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- Open and save the songs and MIDI files the user picks or drops; export where the user chooses. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<!-- Reopen songs from the Recent Songs list after a relaunch. -->
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+	<!-- Outgoing connections only: update checks with macloving.app. Songs never leave the Mac. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- Sparkle's sandboxed installer services (required for in-place updates of a sandboxed app). -->
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spks</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spki</string>
+	</array>
+</dict>
+</plist>
