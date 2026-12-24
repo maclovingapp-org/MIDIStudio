@@ -4,12 +4,14 @@ public enum MIDIFileError: LocalizedError, Equatable {
     case notMIDI
     case truncated
     case noNotes
+    case tooLong
 
     public var errorDescription: String? {
         switch self {
         case .notMIDI: "This file isn’t a Standard MIDI File."
         case .truncated: "This MIDI file is damaged or incomplete."
         case .noNotes: "This MIDI file has no notes."
+        case .tooLong: "This MIDI file has notes days after its start. It’s probably damaged."
         }
     }
 }
@@ -55,18 +57,28 @@ public enum MIDIFile {
         let division = try reader.uint16()
         try reader.skip(headerLength - 6)
 
-        let ticksPerQuarter: Int
-        if division & 0x8000 != 0 {
-            // SMPTE time: frames per second × ticks per frame. Treat it as 120 BPM so seconds stay right.
+        var ticksPerQuarter: Int
+        var tempo = 120.0
+        let isTimeBased = division & 0x8000 != 0
+        // Songs count at least 24 ticks per quarter note, so the times of a coarser file are multiplied.
+        var scale = 1
+        if isTimeBased {
+            // SMPTE time: frames per second × ticks per frame. Treat it as 120 BPM so seconds stay right. 29 stands for
+            // the 30 frames of NTSC video, which runs a little slower.
             let fps = -Int(Int8(bitPattern: UInt8(division >> 8)))
-            let perFrame = Int(division & 0xFF)
-            ticksPerQuarter = max(24, fps * perFrame / 2)
+            let perSecond = max(1, (fps == 29 ? 30 : fps) * Int(division & 0xFF))
+            if fps == 29 { tempo *= 29.97 / 30 }
+            while perSecond * scale < 48 || !(perSecond * scale).isMultiple(of: 2) { scale += 1 }
+            ticksPerQuarter = perSecond * scale / 2
         } else {
             ticksPerQuarter = max(1, Int(division))
+            scale = (23 + ticksPerQuarter) / ticksPerQuarter
+            ticksPerQuarter *= scale
         }
 
-        var song = Song(ticksPerQuarter: ticksPerQuarter)
-        var foundTempo = false, foundTimeSignature = false, foundKey = false
+        var song = Song(ticksPerQuarter: ticksPerQuarter, tempo: tempo)
+        // Time in seconds doesn't follow a tempo.
+        var foundTempo = isTimeBased, foundTimeSignature = false, foundKey = false
         var parts: [PartKey: Part] = [:]
         var partOrder: [PartKey] = []
 
@@ -84,15 +96,12 @@ public enum MIDIFile {
             var trackName: String?
             var programs: [Int: Int] = [:]
             var volumes: [Int: Int] = [:]
-            var open: [Int: [(start: Int, velocity: Int)]] = [:]   // key: channel << 8 | pitch
+            var open: [Int: OpenNotes] = [:]   // key: channel << 8 | pitch
             var notesByChannel: [Int: [Note]] = [:]
             var channelOrder: [Int] = []
 
             func close(channel: Int, pitch: Int, at tick: Int) {
-                let key = channel << 8 | pitch
-                guard var stack = open[key], !stack.isEmpty else { return }
-                let started = stack.removeFirst()
-                open[key] = stack
+                guard let started = open[channel << 8 | pitch]?.popFirst() else { return }
                 let note = Note(pitch: pitch, start: started.start, duration: max(1, tick - started.start),
                                 velocity: started.velocity)
                 if notesByChannel[channel] == nil { channelOrder.append(channel) }
@@ -100,7 +109,7 @@ public enum MIDIFile {
             }
 
             while track.remaining > 0 {
-                tick += try track.variableLength()
+                tick += try track.variableLength() * scale
                 var status = try track.byte()
                 if status < 0x80 {
                     // Running status: this byte is the first data byte.
@@ -115,7 +124,9 @@ public enum MIDIFile {
                     let payload = try track.take(length)
                     switch type {
                     case 0x03 where trackName == nil:
-                        let name = String(decoding: payload, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                        // Older files use Latin-1, where "é" isn't valid UTF-8.
+                        let name = (String(validating: payload, as: UTF8.self) ?? payload.map { String(UnicodeScalar($0)) }.joined())
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
                         if !name.isEmpty { trackName = name }
                     case 0x51 where !foundTempo && payload.count == 3:
                         let micros = Int(payload[0]) << 16 | Int(payload[1]) << 8 | Int(payload[2])
@@ -150,7 +161,7 @@ public enum MIDIFile {
                         if velocity == 0 {
                             close(channel: channel, pitch: pitch, at: tick)
                         } else {
-                            open[channel << 8 | pitch, default: []].append((tick, velocity))
+                            open[channel << 8 | pitch, default: OpenNotes()].notes.append((tick, velocity))
                         }
                     case 0xA0, 0xE0:
                         try track.skip(2)
@@ -168,8 +179,10 @@ public enum MIDIFile {
                 }
             }
             // Close notes that never got a note-off at the end of the track.
-            for (key, stack) in open {
-                for _ in stack { close(channel: key >> 8, pitch: key & 0xFF, at: max(tick, stack[0].start + ticksPerQuarter / 4)) }
+            for key in open.keys.sorted() {
+                while let start = open[key]?.first?.start {
+                    close(channel: key >> 8, pitch: key & 0xFF, at: max(tick, start + ticksPerQuarter / 4))
+                }
             }
 
             for channel in channelOrder {
@@ -192,7 +205,22 @@ public enum MIDIFile {
                          volume: part.volume.map { Double($0) / 127 } ?? 0.8)
         }
         guard !song.tracks.isEmpty else { throw MIDIFileError.noNotes }
+        guard song.end <= Song.latestEnd else { throw MIDIFileError.tooLong }
         return song
+    }
+
+    /// Notes of one key that haven't ended yet, oldest first.
+    private struct OpenNotes {
+        var notes: [(start: Int, velocity: Int)] = []
+        private var next = 0
+        var first: (start: Int, velocity: Int)? { next < notes.count ? notes[next] : nil }
+
+        mutating func popFirst() -> (start: Int, velocity: Int)? {
+            guard let first else { return nil }
+            next += 1
+            if next == notes.count { notes.removeAll(keepingCapacity: true); next = 0 }
+            return first
+        }
     }
 
     private struct PartKey: Hashable { var track: Int; var channel: Int }
@@ -241,6 +269,7 @@ public enum MIDIFile {
         for (index, track) in song.tracks.enumerated() {
             let channel = UInt8(channels[index])
             var events: [Event] = []
+            events.reserveCapacity(track.notes.count * 2 + 3)
             events.append(Event(tick: 0, order: 0, bytes: [0xFF, 0x03] + variableLength(track.name.utf8.count) + Array(track.name.utf8)))
             if !track.instrument.isDrums {
                 events.append(Event(tick: 0, order: 1, bytes: [0xC0 | channel, UInt8(track.instrument.program)]))
@@ -248,8 +277,8 @@ public enum MIDIFile {
             events.append(Event(tick: 0, order: 1, bytes: [0xB0 | channel, 7, UInt8((track.volume * 127).rounded())]))
             for note in track.notes {
                 let start = note.start + options.tickOffset
-                events.append(Event(tick: start, order: 3, bytes: [0x90 | channel, UInt8(note.pitch), UInt8(note.velocity)]))
-                events.append(Event(tick: start + note.duration, order: 2, bytes: [0x80 | channel, UInt8(note.pitch), 0]))
+                events.append(Event(tick: start, order: 3, note: (0x90 | channel, UInt8(note.pitch), UInt8(note.velocity))))
+                events.append(Event(tick: start + note.duration, order: 2, note: (0x80 | channel, UInt8(note.pitch), 0)))
             }
             file += chunk(events, lasting: end)
         }
@@ -263,11 +292,11 @@ public enum MIDIFile {
             let separate = options.clickTrackCount == 2
             let beat = song.ticksPerBeat, perBar = song.timeSignature.beats
             var tick = 0, count = 0
-            while tick < length {
+            while tick < length, count < maximumClicks {
                 let accent = count % perBar == 0
                 let pitch = UInt8(accent ? MIDIWriteOptions.accentClick : MIDIWriteOptions.click)
-                let on = Event(tick: tick, order: 3, bytes: [0x99, pitch, accent ? 120 : 85])
-                let off = Event(tick: tick + max(1, song.ticksPerQuarter / 8), order: 2, bytes: [0x89, pitch, 0])
+                let on = Event(tick: tick, order: 3, note: (0x99, pitch, accent ? 120 : 85))
+                let off = Event(tick: tick + max(1, song.ticksPerQuarter / 8), order: 2, note: (0x89, pitch, 0))
                 if separate && tick < options.tickOffset { countIn += [on, off] } else { clicks += [on, off] }
                 tick += beat
                 count += 1
@@ -285,27 +314,54 @@ public enum MIDIFile {
         return candidates.min { abs($0) < abs($1) } ?? 0
     }
 
+    /// Days of clicks. A damaged song that never seems to end can't fill the memory with them.
+    private static let maximumClicks = 1_000_000
+
     private struct Event {
         var tick: Int
         /// Sort order within one tick: meta, then setup, then note-offs, then note-ons.
         var order: Int
-        var bytes: [UInt8]
+        /// A note-on or note-off. Songs have many, and an array for each one would be slow.
+        var note: (UInt8, UInt8, UInt8) = (0, 0, 0)
+        /// Any other event.
+        var bytes: [UInt8] = []
+        /// Where it was added, to keep that order within one tick.
+        var position = 0
     }
 
     /// A track chunk that ends after its last event, or at `end` when that's later.
     private static func chunk(_ events: [Event], lasting end: Int = 0) -> [UInt8] {
-        let sorted = events.enumerated().sorted { a, b in
-            (a.element.tick, a.element.order, a.offset) < (b.element.tick, b.element.order, b.offset)
-        }.map(\.element)
+        var sorted = events
+        for i in sorted.indices { sorted[i].position = i }
+        sorted.sort { ($0.tick, $0.order, $0.position) < ($1.tick, $1.order, $1.position) }
         var body = [UInt8]()
+        body.reserveCapacity(sorted.count * 5 + 64)
         var last = 0
         for event in sorted {
-            body += variableLength(event.tick - last)
-            body += event.bytes
+            appendDelta(event.tick - last, to: &body)
+            if event.bytes.isEmpty {
+                body.append(event.note.0)
+                body.append(event.note.1)
+                body.append(event.note.2)
+            } else {
+                body += event.bytes
+            }
             last = event.tick
         }
-        body += variableLength(end - last) + [0xFF, 0x2F, 0x00]
+        appendDelta(end - last, to: &body)
+        body += [0xFF, 0x2F, 0x00]
         return Array("MTrk".utf8) + uint32(UInt32(body.count)) + body
+    }
+
+    /// The time since the last event. A MIDI file can't hold a longer one than four bytes, so empty texts split it up.
+    private static func appendDelta(_ delta: Int, to body: inout [UInt8]) {
+        let longest = 0x0FFF_FFFF
+        var delta = max(0, delta)
+        while delta > longest {
+            body += variableLength(longest) + [0xFF, 0x01, 0x00]
+            delta -= longest
+        }
+        if delta < 0x80 { body.append(UInt8(delta)) } else { body += variableLength(delta) }
     }
 
     static func variableLength(_ value: Int) -> [UInt8] {
@@ -344,7 +400,10 @@ private struct ByteReader {
         return Array(bytes[index..<(index + count)])
     }
 
-    mutating func skip(_ count: Int) throws { _ = try take(count) }
+    mutating func skip(_ count: Int) throws {
+        guard count >= 0, count <= remaining else { throw MIDIFileError.truncated }
+        index += count
+    }
 
     mutating func ascii(_ count: Int) throws -> String { String(decoding: try take(count), as: UTF8.self) }
 

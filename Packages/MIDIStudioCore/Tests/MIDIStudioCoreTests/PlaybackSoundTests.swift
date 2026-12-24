@@ -8,9 +8,8 @@ import Testing
     private static let sampleRate = 44_100.0
 
     private func makeEngine() throws -> PlaybackEngine {
-        let playback = PlaybackEngine()
-        try playback.engine.enableManualRenderingMode(
-            .offline, format: AVAudioFormat(standardFormatWithSampleRate: Self.sampleRate, channels: 2)!, maximumFrameCount: 1024)
+        let playback = PlaybackEngine(offline: true)
+        try #require(playback.engine.isInManualRenderingMode)
         return playback
     }
 
@@ -83,6 +82,20 @@ import Testing
             #expect(played.routedTrackCount == song.tracks.count)
             expectSameSound(try render(played), liveSound, "\(instruments[index].name), track \(index + 1), metronome \(metronome)")
         }
+    }
+
+    /// The app prepares the instruments when a song opens. Its first note used to stay silent then, and after a restart.
+    @Test func theFirstNoteSoundsOnEveryPlay() throws {
+        let song = song([.grandPiano, .strings], noteOn: 1)
+        let playback = try makeEngine()
+        playback.sync(song)
+        for _ in 0..<3 {
+            try playback.play(song, from: 0, metronome: false)
+            #expect(rms(try render(playback, seconds: 0.5)) > 0.001)
+        }
+        playback.stop()
+        _ = try render(playback, seconds: 3)
+        #expect(rms(try render(playback, seconds: 0.5)) < 0.0001)
     }
 
     @Test func nothingReachesTheMetronomeWhenItIsOff() throws {

@@ -18,6 +18,7 @@
 		1495A469EE2D384903C1B568 /* EmptyComments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18EE3F247A206D2766440FBA /* EmptyComments.swift */; };
 		15DED642057EA521D8B64122 /* BarControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B1F32295357B7B0D2EF8003 /* BarControls.swift */; };
 		16857B49BD5CB1BE25C709D3 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = A40E4CB034501031565E7892 /* Sparkle */; };
+		18915AB2C97B88D1B1475559 /* PianoRollStressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C165E82C227D64E5C8295415 /* PianoRollStressTests.swift */; };
 		1C71215429651280A0599E72 /* MIDIStudioOnboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = 923C1B8CDFF53CE78779ED7F /* MIDIStudioOnboarding.swift */; };
 		1C93806FA1808F444725EC59 /* DocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60AC2A13F111832978CFE4A8 /* DocumentTests.swift */; };
 		1D70448E88580168BF294634 /* UTType+Song.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DC8E71166CC576BF51BB992 /* UTType+Song.swift */; };
@@ -199,6 +200,7 @@
 		BAE4EFB4931C5ADEC289B6D4 /* ExportCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportCommands.swift; sourceTree = "<group>"; };
 		BD5136DEB9D56B7E26D7B5CB /* TrackRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackRow.swift; sourceTree = "<group>"; };
 		BE7824837FA71EAC418EC8F9 /* InspectorSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorSection.swift; sourceTree = "<group>"; };
+		C165E82C227D64E5C8295415 /* PianoRollStressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoRollStressTests.swift; sourceTree = "<group>"; };
 		C1AE742090F5F1DBCF27557D /* VersionRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VersionRow.swift; sourceTree = "<group>"; };
 		C82DA44FF056BA00D61BB22D /* KeyboardInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardInput.swift; sourceTree = "<group>"; };
 		C881F1CB77DF1A14102CCD55 /* SongWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongWindow.swift; sourceTree = "<group>"; };
@@ -352,6 +354,7 @@
 				17B96E1FAD08EE8211F45818 /* AppModelTests.swift */,
 				60AC2A13F111832978CFE4A8 /* DocumentTests.swift */,
 				BA0AF27E4E193DEE70C3DA0B /* FaderTests.swift */,
+				C165E82C227D64E5C8295415 /* PianoRollStressTests.swift */,
 				43C49F48E91FD9D8B4DB601C /* SnapshotTests.swift */,
 				41A85697DE24D2415008B5D2 /* TopBarTests.swift */,
 				0771A98232330D3CBAE23BD1 /* WorkspaceTests.swift */,
@@ -711,6 +714,7 @@
 				0DC3C61A7797CE76EA65357D /* AppModelTests.swift in Sources */,
 				1C93806FA1808F444725EC59 /* DocumentTests.swift in Sources */,
 				20CEFDC62E52D7913804F382 /* FaderTests.swift in Sources */,
+				18915AB2C97B88D1B1475559 /* PianoRollStressTests.swift in Sources */,
 				33A3A89DB60CD127804B75E5 /* SnapshotTests.swift in Sources */,
 				603B37608162CDC6578CA34E /* TopBarTests.swift in Sources */,
 				C5F2EA7FC09C9DC9F1E67679 /* WorkspaceTests.swift in Sources */,
@@ -967,8 +971,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
 			requirement = {
-				kind = exactVersion;
-				version = 2.10.0;
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.11.1;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

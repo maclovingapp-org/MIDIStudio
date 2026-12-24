@@ -10,7 +10,7 @@ public extension Song {
     }
 
     /// Songs end long before ticks stop fitting in a file.
-    private static var latestEnd: Int { 1 << 30 }
+    static var latestEnd: Int { 1 << 30 }
 
     /// Adds empty bars. Before: everything in the track moves later, and the other tracks stay. After: the song ends
     /// later, in silence.

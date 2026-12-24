@@ -279,9 +279,8 @@ struct AudioTests {
     }
 
     @MainActor @Test func playbackRoutesEveryTrack() throws {
-        let engine = PlaybackEngine()
+        let engine = PlaybackEngine(offline: true)
         let song = sampleSong()
-        engine.engine.mainMixerNode.outputVolume = 0   // silent during tests
         try engine.play(song, from: 0, metronome: true, countIn: song.ticksPerBar)
         #expect(engine.routedTrackCount == song.tracks.count)
         let tick = try #require(engine.currentTick)

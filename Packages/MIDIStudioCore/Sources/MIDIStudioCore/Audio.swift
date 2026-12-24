@@ -56,8 +56,12 @@ public final class PlaybackEngine {
     public private(set) var isPlaying = false
     public private(set) var lastError: Error?
 
-    public init() {
+    /// `offline` never opens the Mac's audio device: the sound is only made when somebody renders it (tests).
+    public init(offline: Bool = false) {
         AudioSetup.locked {
+            if offline, let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2) {
+                do { try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024) } catch { lastError = error }
+            }
             engine.attach(metronome)
             engine.connect(metronome, to: engine.mainMixerNode, format: nil)
         }
@@ -130,8 +134,9 @@ public final class PlaybackEngine {
     /// Plays the song from `tick`, with the metronome on or off (``setMetronome(_:)`` changes it while playing).
     /// With a count-in, the sequence starts `countIn` ticks earlier and clicks through it either way.
     public func play(_ song: Song, from tick: Int, metronome: Bool, countIn: Int = 0, length: Int? = nil) throws {
-        stopSequencer()
+        stopSequencer(fading: false)
         sync(song)
+        let wasRunning = engine.isRunning
         try start()
         ticksPerQuarter = song.ticksPerQuarter
         tickOffset = countIn
@@ -160,6 +165,7 @@ public final class PlaybackEngine {
         clickTrack = tracks.last
         clickTrack?.isMuted = !metronome
         self.sequencer = sequencer
+        waitForNotesOff(wasRunning: wasRunning)
         sequencer.currentPositionInBeats = Double(tick) / Double(song.ticksPerQuarter)
         try AudioSetup.locked {
             sequencer.prepareToPlay()
@@ -175,7 +181,7 @@ public final class PlaybackEngine {
     }
 
     public func stop() {
-        stopSequencer()
+        stopSequencer(fading: true)
         allNotesOff()
     }
 
@@ -201,15 +207,34 @@ public final class PlaybackEngine {
     /// Whether the metronome clicks right now (for tests).
     public var isMetronomeOn: Bool { clickTrack.map { !$0.isMuted } ?? false }
 
-    private func stopSequencer() {
+    /// `fading` lets the notes ring out, else they end at once.
+    private func stopSequencer(fading: Bool) {
         sequencer?.stop()
         sequencer = nil
         clickTrack = nil
         isPlaying = false
+        guard fading, engine.isRunning, !engine.isInManualRenderingMode else {
+            for entry in samplers.values { entry.sampler.reset() }
+            return
+        }
         // All Notes Off on every channel: the sequence plays each track on its own MIDI channel.
         for entry in samplers.values {
             for channel in 0..<16 { entry.sampler.sendController(123, withValue: 0, onChannel: UInt8(channel)) }
         }
+        notesOffSent = .now
+    }
+
+    /// When All Notes Off was last sent. The samplers act on it with the next stretch of sound they make.
+    private var notesOffSent: ContinuousClock.Instant?
+
+    /// Starting before the samplers acted on All Notes Off would silence the notes at the very start, as going back to
+    /// the start of a playing song did. An engine that was paused meanwhile acts on it once it runs again.
+    private func waitForNotesOff(wasRunning: Bool) {
+        guard let sent = notesOffSent else { return }
+        notesOffSent = nil
+        let ready = (wasRunning ? sent : .now) + .milliseconds(60)
+        let left = ContinuousClock.now.duration(to: ready)
+        if left > .zero { Thread.sleep(forTimeInterval: left / .seconds(1)) }
     }
 
     // MARK: Live notes
@@ -268,12 +293,14 @@ public enum AudioRenderError: LocalizedError {
     case nothingToRender
     case cancelled
     case encoder
+    case engine
 
     public var errorDescription: String? {
         switch self {
         case .nothingToRender: "There are no notes to export. Unmute a track or add notes first."
         case .cancelled: "The export was cancelled."
         case .encoder: "The audio couldn’t be encoded."
+        case .engine: "macOS stopped making the audio before the end of the song. Try again."
         }
     }
 }
@@ -281,9 +308,39 @@ public enum AudioRenderError: LocalizedError {
 /// Renders a song to an audio file faster than real time, with the same instruments as playback.
 public enum AudioRenderer {
     /// `progress` gets 0...1 and returns false to cancel. Muted tracks are left out; soloed tracks play alone.
-    /// `lastTick` makes the file last at least until then, so separate track files line up.
+    /// A file that's already at `url` is only replaced once the new one is complete.
     public static func render(_ song: Song, to url: URL, format: AudioFormat, sampleRate: Double = 44_100,
-                              lastTick: Int? = nil, progress: (Double) -> Bool = { _ in true }) throws {
+                              progress: (Double) -> Bool = { _ in true }) throws {
+        let staging = try stagingFolder(for: url)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let file = staging.appending(path: "export." + format.fileExtension)
+        try write(song, to: file, format: format, sampleRate: sampleRate, progress: progress)
+        try place(file, at: url)
+    }
+
+    /// A new folder for unfinished files, on the same disk as `url` where possible.
+    private static func stagingFolder(for url: URL) throws -> URL {
+        if let folder = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true) {
+            return folder
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "export-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Moves a finished file to its place, over the one that's there.
+    private static func place(_ file: URL, at url: URL) throws {
+        let files = FileManager.default
+        guard files.fileExists(atPath: url.path(percentEncoded: false)) else { return try files.moveItem(at: file, to: url) }
+        if (try? files.replaceItemAt(url, withItemAt: file)) == nil {
+            try files.removeItem(at: url)
+            try files.moveItem(at: file, to: url)
+        }
+    }
+
+    /// `lastTick` makes the file last at least until then, so separate track files line up.
+    private static func write(_ song: Song, to url: URL, format: AudioFormat, sampleRate: Double = 44_100,
+                              lastTick: Int? = nil, progress: (Double) -> Bool) throws {
         let tracks = song.tracks.filter { song.isAudible($0) && !$0.notes.isEmpty }
         guard !tracks.isEmpty else { throw AudioRenderError.nothingToRender }
 
@@ -322,7 +379,6 @@ public enum AudioRenderer {
         let tail = AVAudioFramePosition(2.5 * sampleRate)
         let totalFrames = max(events.last?.frame ?? 0, frame(lastTick ?? 0), frame(song.minimumEnd)) + tail
 
-        try? FileManager.default.removeItem(at: url)
         let sink: any AudioSink = if let settings = format.fileSettings(sampleRate: sampleRate) {
             try SystemAudioSink(url: url, settings: settings)
         } else {
@@ -335,6 +391,7 @@ public enum AudioRenderer {
         var next = 0
         var position: AVAudioFramePosition = 0
         var lastReport = 0.0
+        var retries = 0
         while position < totalFrames {
             while next < events.count, events[next].frame < position + AVAudioFramePosition(block) {
                 let event = events[next]
@@ -347,16 +404,20 @@ public enum AudioRenderer {
             }
             let frames = AVAudioFrameCount(min(AVAudioFramePosition(block), totalFrames - position))
             let status = try engine.renderOffline(frames, to: buffer)
-            guard status == .success else { break }
+            guard status == .success else {
+                // The engine can be busy for a moment. Anything else would leave a file that ends too early.
+                guard status == .cannotDoInCurrentContext, retries < 500 else { throw AudioRenderError.engine }
+                retries += 1
+                Thread.sleep(forTimeInterval: 0.002)
+                continue
+            }
+            retries = 0
             try sink.write(buffer)
             position += AVAudioFramePosition(frames)
             let fraction = Double(position) / Double(totalFrames)
             if fraction - lastReport >= 0.01 || position >= totalFrames {
                 lastReport = fraction
-                if !progress(fraction) {
-                    try? FileManager.default.removeItem(at: url)
-                    throw AudioRenderError.cancelled
-                }
+                if !progress(fraction) { throw AudioRenderError.cancelled }
             }
         }
         try sink.finish()
@@ -369,23 +430,28 @@ public enum AudioRenderer {
         let tracks = song.tracks.filter { song.isAudible($0) && !$0.notes.isEmpty }
         guard !tracks.isEmpty else { throw AudioRenderError.nothingToRender }
         let lastTick = tracks.map(\.end).max()
+        let isNewFolder = !FileManager.default.fileExists(atPath: folder.path(percentEncoded: false))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var files: [URL] = []
-        for (index, track) in tracks.enumerated() {
-            var solo = song
-            solo.tracks = [track]
-            let url = folder.appending(path: fileName(for: track, number: index + 1) + "." + format.fileExtension)
-            do {
-                try render(solo, to: url, format: format, lastTick: lastTick) {
+        do {
+            let staging = try stagingFolder(for: folder)
+            defer { try? FileManager.default.removeItem(at: staging) }
+            let names = tracks.enumerated().map { fileName(for: $1, number: $0 + 1) + "." + format.fileExtension }
+            for (index, track) in tracks.enumerated() {
+                var solo = song
+                solo.tracks = [track]
+                try write(solo, to: staging.appending(path: names[index]), format: format, lastTick: lastTick) {
                     progress((Double(index) + $0) / Double(tracks.count))
                 }
-            } catch {
-                for file in files { try? FileManager.default.removeItem(at: file) }
-                throw error
             }
-            files.append(url)
+            return try names.map { name in
+                let url = folder.appending(path: name)
+                try place(staging.appending(path: name), at: url)
+                return url
+            }
+        } catch {
+            if isNewFolder { try? FileManager.default.removeItem(at: folder) }
+            throw error
         }
-        return files
     }
 
     /// "01 Melody", without characters a file name can’t have.

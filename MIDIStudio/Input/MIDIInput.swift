@@ -9,6 +9,7 @@ final class MIDIInput {
     private(set) var sourceNames: [String] = []
     @ObservationIgnored private var client = MIDIClientRef()
     @ObservationIgnored private var port = MIDIPortRef()
+    @ObservationIgnored private var sources: Set<MIDIEndpointRef> = []
     @ObservationIgnored private let live: () -> AppModel?
 
     init(live: @escaping () -> AppModel?) {
@@ -53,15 +54,24 @@ final class MIDIInput {
 
     private func connectSources() {
         var names: [String] = []
+        var found: Set<MIDIEndpointRef> = []
         for index in 0..<MIDIGetNumberOfSources() {
             let source = MIDIGetSource(index)
             MIDIPortConnectSource(port, source, nil)   // connecting twice is harmless
+            found.insert(source)
             var name: Unmanaged<CFString>?
             if MIDIObjectGetStringProperty(source, kMIDIPropertyDisplayName, &name) == noErr, let name {
                 names.append(name.takeRetainedValue() as String)
             }
         }
         sourceNames = names
+        update(sources: found)
+    }
+
+    /// A keyboard that's unplugged while a key is down never says that the key came up.
+    func update(sources found: Set<MIDIEndpointRef>) {
+        if !sources.isSubset(of: found) { live()?.releaseAllNotes() }
+        sources = found
     }
 
     struct Message: Sendable, Equatable {

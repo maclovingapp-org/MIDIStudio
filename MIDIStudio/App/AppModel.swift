@@ -33,7 +33,9 @@ final class AppModel {
     // MARK: Document
 
     /// The open song, or nil when nothing is open (the drop screen shows).
-    private(set) var song: Song?
+    private(set) var song: Song? { didSet { songEnd = song?.end ?? 0 } }
+    /// The song's `end`, which is read for every frame of playback.
+    @ObservationIgnored private(set) var songEnd = 0
     /// Changes on every edit, so views redraw only when the song really changed.
     private(set) var revision = 0
     private(set) var fileURL: URL?
@@ -155,7 +157,8 @@ final class AppModel {
         self.library = library
         self.recents = recents ?? RecentSongs(defaults: preferences.defaults, library: library)
         self.clipboard = clipboard ?? NoteClipboard()
-        self.audio = audio ?? PlaybackEngine()
+        // Tests never open the Mac's audio device.
+        self.audio = audio ?? PlaybackEngine(offline: AppConfiguration.isRunningTests)
     }
 
     // MARK: - Derived
@@ -173,7 +176,7 @@ final class AppModel {
     /// Ticks the editor shows: the song plus room to keep writing.
     var editorLength: Int {
         guard let song else { return 0 }
-        let content = max(song.end, playhead, recordedNotes.map(\.end).max() ?? 0)
+        let content = max(songEnd, playhead, recordedNotes.map(\.end).max() ?? 0)
         let bars = max(32, Int(ceil(Double(content) / Double(song.ticksPerBar))) + 8)
         return bars * song.ticksPerBar
     }
@@ -635,7 +638,7 @@ final class AppModel {
             && now.timeIntervalSince(lastCoalesce!.time) < 1
         if !coalescing {
             undoStack.append(Snapshot(song: song, selectedTrackID: selectedTrackID, selectedNotes: selectedNotes, name: name))
-            if undoStack.count > 200 { undoStack.removeFirst() }
+            trimUndo()
             redoStack = []
         }
         lastCoalesce = coalesce.map { ($0, now) }
@@ -645,6 +648,29 @@ final class AppModel {
         self.song = song
         songChanged(isMusic: isMusic)
         updateUndoNames()
+    }
+
+    /// The most notes the undo steps may keep, about 200 MB. Steps share the tracks they didn't change.
+    static let maximumUndoNotes = 4_000_000
+
+    /// How many steps can be undone.
+    var undoCount: Int { undoStack.count }
+
+    /// Drops the oldest steps when there are over 200, or when they hold too many notes together.
+    private func trimUndo() {
+        if undoStack.count > 200 { undoStack.removeFirst() }
+        var seen: Set<UnsafeRawPointer> = [], notes = 0
+        for index in undoStack.indices.reversed() {
+            for track in undoStack[index].song.tracks {
+                let isNew = track.notes.withUnsafeBytes { bytes in bytes.baseAddress.map { seen.insert($0).inserted } ?? false }
+                if isNew { notes += track.notes.count }
+            }
+            // The latest step always stays.
+            if notes > Self.maximumUndoNotes, index < undoStack.count - 1 {
+                undoStack.removeFirst(index + 1)
+                return
+            }
+        }
     }
 
     func undo() {
@@ -660,6 +686,8 @@ final class AppModel {
     }
 
     private func restore(_ snapshot: Snapshot) {
+        // Keys held now would never be let go of on the track they sound on.
+        if snapshot.selectedTrackID != selectedTrackID { releaseAllNotes() }
         song = snapshot.song
         selectedTrackID = snapshot.selectedTrackID
         selectedNotes = snapshot.selectedNotes
@@ -1081,9 +1109,9 @@ final class AppModel {
             playhead = max(tick, isCountingIn ? recordStart : 0)
         } else {
             playhead = max(0, tick)
-            if tick >= song.end + song.ticksPerQuarter / 2 {
+            if tick >= songEnd + song.ticksPerQuarter / 2 {
                 stop()
-                playhead = song.end
+                playhead = songEnd
             }
         }
     }

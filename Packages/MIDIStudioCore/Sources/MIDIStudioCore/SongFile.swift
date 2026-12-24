@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 
 public enum SongFileError: LocalizedError, Equatable {
@@ -55,18 +56,47 @@ public struct SongFile: Sendable {
         guard data[data.startIndex + Self.magic.count] <= Self.format else { throw SongFileError.tooNew }
         let body = Data(data.dropFirst(Self.magic.count + 1))
         do {
-            let json = try (body as NSData).decompressed(using: .lzfse) as Data
+            let json = try Self.unpacked(body)
             let contents = try JSONDecoder().decode(Contents.self, from: json)
             let tracks = try contents.tracks.map { try $0.track() }
             song = try contents.song.song(tracks)
             history = VersionHistory(versions: try contents.versions.map {
-                SongVersion(id: $0.id, date: Date(timeIntervalSince1970: $0.date), kind: SongVersion.Kind(rawValue: $0.kind) ?? .automatic,
+                SongVersion(id: $0.id, date: Self.date($0.date), kind: SongVersion.Kind(rawValue: $0.kind) ?? .automatic,
                             name: $0.name, song: try $0.song.song(tracks))
             })
         } catch {
             throw SongFileError.damaged
         }
     }
+
+    /// The most text a song may hold. A damaged or hostile file of a few megabytes can unpack to far more than fits in
+    /// memory.
+    static let maximumSize = 1 << 30
+
+    /// Unpacks LZFSE data, and stops as soon as it gets bigger than `limit`.
+    static func unpacked(_ data: Data, limit: Int = maximumSize) throws -> Data {
+        var position = data.startIndex
+        let filter = try InputFilter(.decompress, using: .lzfse) { (count: Int) -> Data? in
+            guard position < data.endIndex else { return nil }
+            let end = min(position + count, data.endIndex)
+            defer { position = end }
+            return data[position..<end]
+        }
+        var result = Data()
+        while let part = try filter.readData(ofLength: 1 << 20), !part.isEmpty {
+            result.append(part)
+            guard result.count <= limit else { throw SongFileError.damaged }
+        }
+        return result
+    }
+
+    /// Dates from the years 1 to 9999. The app counts in hours and days, which stops it on impossibly large numbers.
+    private static func date(_ seconds: Double) -> Date {
+        Date(timeIntervalSince1970: seconds.clamped(to: -62_135_596_800...253_402_300_799))
+    }
+
+    /// Far beyond any song, and small enough that no calculation with it overflows.
+    private static let latestTick = 1 << 40
 
     // MARK: Stored form
 
@@ -116,7 +146,7 @@ public struct SongFile: Sendable {
             guard Set(chosen.map(\.id)).count == chosen.count else { throw SongFileError.damaged }
             var song = Song(ticksPerQuarter: ticksPerQuarter, tempo: tempo, timeSignature: TimeSignature(beats, beatUnit),
                             key: MusicalKey(tonic: tonic, mode: mode), tracks: chosen)
-            song.minimumEnd = (end ?? 0).clamped(to: 0...Int(Int32.max))
+            song.minimumEnd = (end ?? 0).clamped(to: 0...latestTick)
             song.coloredRanges = (ranges ?? []).compactMap { $0.range(in: chosen) }
             song.comments = (comments ?? []).compactMap { $0.comment(in: chosen) }
             return song
@@ -139,7 +169,7 @@ public struct SongFile: Sendable {
         }
 
         func range(in tracks: [Track]) -> ColoredRange? {
-            guard let color = TrackColor(rawValue: color), start >= 0, start < end, end <= Int(Int32.max),
+            guard let color = TrackColor(rawValue: color), start >= 0, start < end, end <= latestTick,
                   track.map(tracks.indices.contains) ?? true else { return nil }
             return ColoredRange(start: start, end: end, color: color, trackID: track.map { tracks[$0].id })
         }
@@ -173,10 +203,10 @@ public struct SongFile: Sendable {
             let chosen = Set((notes ?? []).compactMap { index in own.flatMap { $0.notes.indices.contains(index) ? $0.notes[index].id : nil } })
             var box: NoteArea?
             if let area {
-                guard area.count == 4, area.allSatisfy({ (0...Int(Int32.max)).contains($0) }) else { return nil }
+                guard area.count == 4, area.allSatisfy({ (0...latestTick).contains($0) }) else { return nil }
                 box = NoteArea(start: area[0], end: area[1], low: area[2], high: area[3])
             }
-            return SongComment(id: id, text: text, date: Date(timeIntervalSince1970: date), isDone: done, trackID: own?.id,
+            return SongComment(id: id, text: text, date: SongFile.date(date), isDone: done, trackID: own?.id,
                                noteIDs: chosen, area: box)
         }
     }
@@ -199,14 +229,21 @@ public struct SongFile: Sendable {
             instrument = track.instrument.rawValue
             volume = track.volume
             color = track.color?.rawValue
-            notes = track.notes.flatMap { [$0.pitch, $0.start, $0.duration, $0.velocity] }
+            var numbers: [Int] = []
+            numbers.reserveCapacity(track.notes.count * 4)
+            for note in track.notes {
+                numbers.append(note.pitch)
+                numbers.append(note.start)
+                numbers.append(note.duration)
+                numbers.append(note.velocity)
+            }
+            notes = numbers
             let colored = Dictionary(grouping: track.notes.indices.filter { track.notes[$0].color != nil }) { track.notes[$0].color!.rawValue }
             noteColors = colored.isEmpty ? nil : colored
         }
 
         func track() throws -> Track {
-            let limit = Int(Int32.max)
-            guard notes.count.isMultiple(of: 4), volume.isFinite, notes.allSatisfy({ (0...limit).contains($0) })
+            guard notes.count.isMultiple(of: 4), volume.isFinite, notes.allSatisfy({ (0...latestTick).contains($0) })
             else { throw SongFileError.damaged }
             var list = stride(from: 0, to: notes.count, by: 4).map {
                 Note(pitch: notes[$0], start: notes[$0 + 1], duration: notes[$0 + 2], velocity: notes[$0 + 3])

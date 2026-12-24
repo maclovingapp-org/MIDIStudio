@@ -70,6 +70,42 @@ enum RollMetrics {
     }
 }
 
+/// Finds the notes in a stretch of time without looking at all of them. Notes are in order of their start.
+struct NoteFinder {
+    private var revision: Int?
+    private var trackID: Track.ID?
+    private var count = 0
+    private var longest = 0
+    private var isSorted = false
+
+    /// The positions of the notes that may touch `ticks`: none that do are left out.
+    mutating func positions(in ticks: ClosedRange<Int>, of track: Track, revision: Int) -> Range<Int> {
+        let notes = track.notes
+        if self.revision != revision || trackID != track.id || count != notes.count {
+            (self.revision, trackID, count, longest, isSorted) = (revision, track.id, notes.count, 0, true)
+            var last = 0
+            for note in notes {
+                longest = max(longest, note.duration)
+                if note.start < last { isSorted = false }
+                last = note.start
+            }
+        }
+        guard isSorted else { return notes.indices }
+        let first = Self.position(ofStart: ticks.lowerBound - longest, in: notes)
+        return first..<max(first, Self.position(ofStart: ticks.upperBound + 1, in: notes))
+    }
+
+    /// The first note that starts at `tick` or later.
+    private static func position(ofStart tick: Int, in notes: [Note]) -> Int {
+        var low = 0, high = notes.count
+        while low < high {
+            let middle = (low + high) / 2
+            if notes[middle].start < tick { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+}
+
 // MARK: - Container
 
 /// The piano roll: ruler on top, keys on the left, the scrolling note grid, and the velocity lane below.
@@ -85,6 +121,7 @@ final class PianoRollView: NSView {
     let popover = RollPopover()
     private(set) var state: RollState?
     private var lastSongIdentity: [Track.ID] = []
+    private var finders: [Track.ID: NoteFinder] = [:]
     /// The song came before the view had a size, so scrolling to its notes waits for the layout.
     private var scrollsAfterLayout = false
 
@@ -167,6 +204,7 @@ final class PianoRollView: NSView {
         let identity = newState.song.tracks.map(\.id)
         let isNewSong = old == nil || (old!.revision != newState.revision && Set(identity).isDisjoint(with: lastSongIdentity))
         lastSongIdentity = identity
+        if old?.revision != newState.revision { finders = finders.filter { identity.contains($0.key) } }
 
         if old?.zoom != newState.zoom || old?.length != newState.length || old?.song.ticksPerQuarter != newState.song.ticksPerQuarter {
             let anchor = old.map { visibleCenterTick($0) }
@@ -207,7 +245,10 @@ final class PianoRollView: NSView {
         popover.update(newState, in: self)
         if old?.heldPitches != newState.heldPitches { keys.needsDisplay = true }
         keys.playing = newState.isPlaying
-            ? newState.song.soundingPitches(at: newState.playhead, preferring: newState.selectedTrackIndex)
+            ? newState.song.soundingPitches(at: newState.playhead, preferring: newState.selectedTrackIndex) { track in
+                finders[track.id, default: NoteFinder()]
+                    .positions(in: newState.playhead...newState.playhead, of: track, revision: newState.revision)
+            }
                 .mapValues { Palette.color(of: newState.song.tracks[$0], at: $0) }
             : [:]
         if old?.playhead != newState.playhead || drawingChanged {
@@ -321,6 +362,19 @@ final class NoteGridView: NSView, RollPart {
     weak var model: AppModel?
     var state: RollState?
 
+    private var finder = NoteFinder()
+
+    /// The track's notes that may be seen in `rect`, or all of them while a drag shows notes away from their place.
+    private func notes(of track: Track, in rect: NSRect, state: RollState) -> ArraySlice<Note> {
+        switch drag {
+        case .move, .resize: return track.notes[...]
+        default: break
+        }
+        // Short notes are drawn a little wider than they last, and outlined.
+        let first = RollMetrics.tick(rect.minX - 6, state), last = RollMetrics.tick(rect.maxX + 6, state)
+        return track.notes[finder.positions(in: first...max(first, last), of: track, revision: state.revision)]
+    }
+
     private enum Drag {
         case move(anchor: Note, origin: NSPoint, copy: Bool, dt: Int, dp: Int)
         case resize(anchor: Note, origin: NSPoint, dt: Int)
@@ -431,7 +485,7 @@ final class NoteGridView: NSView, RollPart {
         if let index = state.selectedTrackIndex {
             let track = song.tracks[index]
             let base = Palette.color(of: track, at: index)
-            for note in track.notes {
+            for note in notes(of: track, in: dirtyRect, state: state) {
                 let isSelected = state.selectedNotes.contains(note.id)
                 drawNote(previewed(note, selected: isSelected), color: note.color.map(Palette.color) ?? base, selected: isSelected, in: dirtyRect, state: state)
             }
@@ -623,7 +677,8 @@ final class NoteGridView: NSView, RollPart {
 
     private func note(at point: NSPoint) -> Note? {
         guard let state, let track = state.selectedTrack else { return nil }
-        return track.notes.reversed().first { RollMetrics.rect($0, state).insetBy(dx: 0, dy: -1).contains(point) }
+        let near = notes(of: track, in: NSRect(x: point.x, y: point.y, width: 0, height: 0), state: state)
+        return near.last { RollMetrics.rect($0, state).insetBy(dx: 0, dy: -1).contains(point) }
     }
 
     private func isOnResizeHandle(_ note: Note, _ point: NSPoint) -> Bool {
@@ -1165,6 +1220,7 @@ final class VelocityLaneView: NSView, RollPart {
     var state: RollState?
     var offsetX: CGFloat = 0 { didSet { if offsetX != oldValue { needsDisplay = true } } }
     private var editing: (ids: Set<Note.ID>, velocity: Int)?
+    private var finder = NoteFinder()
 
     override var isFlipped: Bool { true }
     private let inset: CGFloat = 8
@@ -1192,7 +1248,9 @@ final class VelocityLaneView: NSView, RollPart {
         for f in [0.25, 0.5, 0.75] {
             NSRect(x: 0, y: bounds.height - inset - (bounds.height - inset * 2) * f, width: bounds.width, height: 1).fill()
         }
-        for note in state.song.tracks[index].notes {
+        let track = state.song.tracks[index]
+        let first = RollMetrics.tick(offsetX - 6, state), last = RollMetrics.tick(offsetX + bounds.width + 6, state)
+        for note in track.notes[finder.positions(in: first...max(first, last), of: track, revision: state.revision)] {
             let x = RollMetrics.x(note.start, state) - offsetX
             guard x > -4, x < bounds.width + 4 else { continue }
             let velocity = editing.flatMap { $0.ids.contains(note.id) ? $0.velocity : nil } ?? note.velocity

@@ -74,6 +74,24 @@ struct ExportTests {
             try AudioRenderer.renderTracks(song(), to: folder, format: .mp3) { $0 < 0.7 }
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        // A folder made for the export goes too.
+        let new = folder.appending(path: "Tracks")
+        #expect(throws: AudioRenderError.self) { try AudioRenderer.renderTracks(song(), to: new, format: .wav) { $0 < 0.7 } }
+        #expect(!FileManager.default.fileExists(atPath: new.path))
+    }
+
+    /// Exporting over a file keeps it until the new one is complete.
+    @Test func cancellingKeepsTheOldFile() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "song.wav")
+        let old = Data("the file from last week".utf8)
+        try old.write(to: url)
+        #expect(throws: AudioRenderError.self) { try AudioRenderer.render(song(), to: url, format: .wav) { $0 < 0.5 } }
+        #expect(try Data(contentsOf: url) == old)
+        try AudioRenderer.render(song(), to: url, format: .wav)
+        #expect(try AVAudioFile(forReading: url).length > 44_100)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["song.wav"])
     }
 }
 

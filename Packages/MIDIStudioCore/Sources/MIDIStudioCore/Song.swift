@@ -117,7 +117,14 @@ public struct Track: Identifiable, Hashable, Codable, Sendable {
         self.color = color
     }
 
-    public var end: Int { notes.map(\.end).max() ?? 0 }
+    public var end: Int {
+        // Read 60 times a second during playback, so without making an array.
+        notes.withUnsafeBufferPointer { notes in
+            var end = 0
+            for i in notes.indices { end = max(end, notes[i].start + notes[i].duration) }
+            return end
+        }
+    }
 }
 
 public struct TimeSignature: Hashable, Codable, Sendable, CustomStringConvertible {
@@ -184,19 +191,24 @@ public struct Song: Hashable, Codable, Sendable {
         Int((seconds * tempo / 60 * Double(ticksPerQuarter)).rounded())
     }
 
-    /// Whether a track is heard, taking mute and solo into account.
     /// The pitches heard at `tick`, each with the position of the track that plays it. Muted tracks don't count. When
-    /// several tracks play the same pitch, `preferred` wins, then the first one.
-    public func soundingPitches(at tick: Int, preferring preferred: Int? = nil) -> [Int: Int] {
+    /// several tracks play the same pitch, `preferred` wins, then the first one. `candidates` narrows down which notes of a
+    /// track to look at.
+    public func soundingPitches(at tick: Int, preferring preferred: Int? = nil,
+                                candidates: (Track) -> Range<Int> = { $0.notes.indices }) -> [Int: Int] {
         var pitches: [Int: Int] = [:]
         for (index, track) in tracks.enumerated() where isAudible(track) {
-            for note in track.notes where note.start <= tick && tick < note.end {
-                if pitches[note.pitch] == nil || index == preferred { pitches[note.pitch] = index }
+            let range = candidates(track)
+            track.notes.withUnsafeBufferPointer { notes in
+                for i in range where notes[i].start <= tick && tick < notes[i].start + notes[i].duration {
+                    if pitches[notes[i].pitch] == nil || index == preferred { pitches[notes[i].pitch] = index }
+                }
             }
         }
         return pitches
     }
 
+    /// Whether a track is heard, taking mute and solo into account.
     public func isAudible(_ track: Track) -> Bool {
         if tracks.contains(where: \.isSolo) { return track.isSolo }
         return !track.isMuted

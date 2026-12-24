@@ -13,7 +13,7 @@ packages:
     path: Packages/MIDIStudioCore
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.10.0
+    from: 2.11.1
   # Macloving updates (Sparkle feed from macloving.app), Report a Problem, the About window and onboarding.
   MaclovingKit:
     url: https://github.com/maclovingapp-org/macloving-kit

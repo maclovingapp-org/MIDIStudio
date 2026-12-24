@@ -40,6 +40,7 @@ public extension Song {
             return scaled + max(0, tick - end)
         }
         let added = max(0, stretched(end) - end)
+        guard self.end + added <= Self.latestEnd else { return }
         func newStart(_ tick: Int) -> Int { tick < start ? tick : tick < end ? stretched(tick) : tick + added }
         func newEnd(_ tick: Int) -> Int { tick <= start ? tick : tick <= end ? stretched(tick) : tick + added }
 
